@@ -1,0 +1,24 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "123",
+  "name": "Copy DEX CA",
+  "version": "1.0",
+  "description": "Lists token addresses from all chains on the current DEX Screener page.",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon16.png",
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}
