@@ -1,6 +1,6 @@
 # Copy DEX CA
 
-Is a simple Chrome extension that lets you collect, copy, pin and manage token contract addresses directly from DEXscreener while simultanously viewing their market data. No need to keep switching between the page and another tool just to copy token addresses and run a deep scan.
+Is a simple Chrome extension that lets you collect, copy, pin and manage token contract addresses directly from DEXscreener while simultaneously viewing their market data. No need to keep switching between the page and another tool just to copy token addresses and run a deep scan.
 
 ## What it do
 
