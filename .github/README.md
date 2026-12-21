@@ -3,7 +3,7 @@
 Is a simple Chrome extension that lets you collect, copy, pin and manage token contract addresses directly from DEXscreener while simultaneously viewing their market data. No need to keep switching between the page and another tool just to copy token addresses and run a deep scan.
 
 <p align="center">
-  <img src="temp/interface.png" alt="Copy DEX CA Floating Window Interface" width="400">
+  <img src="assets/interface.png" alt="Copy DEX CA Floating Window Interface" width="400">
   <br>
   <em>Copy DEX CA floating window interface</em>
 </p>
@@ -71,7 +71,3 @@ Copy DEX CA is an independent browser extension and is not affiliated with, endo
 It is simply a tool for making token address collection and management easier.
 
 ---
-
-<p align="center">
-  <a href="temp/LICENSE">MIT License</a>
-</p>
