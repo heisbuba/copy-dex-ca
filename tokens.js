@@ -1,99 +1,6 @@
-// Shared by the popup and the DEX Screener page
+// List, theme and floating window; shared by the popup and the DEX Screener page
 window.dexTokens = (() => {
-  const shortChainNames = { solana: 'sol', ethereum: 'eth', arbitrum: 'arb', avalanche: 'avax', optimism: 'op', polygon: 'pol' };
-
-  // Collects token symbols and addresses from the screener rows
-  function readScreenerTokens() {
-    function findPair(value, pairAddress, depth, visited) {
-      if (!value || typeof value !== 'object' || depth > 5) return null;
-      if (value === window || value instanceof Node || visited.has(value)) return null;
-      visited.add(value);
-
-      if (value.baseToken?.address && value.pairAddress?.toLowerCase() === pairAddress) {
-        return value;
-      }
-      for (const [key, childValue] of Object.entries(value)) {
-        if (key.startsWith('_')) continue;
-        const pair = findPair(childValue, pairAddress, depth + 1, visited);
-        if (pair) return pair;
-      }
-      return null;
-    }
-
-    // Searches both React copies of a row and its parents
-    function findPairInReact(rowLink, pairAddress) {
-      const reactKey = Object.keys(rowLink).find((key) => key.startsWith('__reactFiber$'));
-      let reactNode = rowLink[reactKey];
-
-      for (let level = 0; reactNode && level < 8; level++) {
-        for (const nodeVersion of [reactNode, reactNode.alternate]) {
-          const pair = findPair(nodeVersion?.memoizedProps, pairAddress, 0, new Set());
-          if (pair) return pair;
-        }
-        reactNode = reactNode.return;
-      }
-      return null;
-    }
-
-    const initialPairs = window.__SERVER_DATA?.route?.data?.dexScreenerData?.pairs ?? [];
-    const rowLinks = document.querySelectorAll('a[href^="/"]:has([data-slot="tokenInfoWrapper"])');
-
-    // Accepts milliseconds, seconds, numeric strings or date strings; returns milliseconds or null
-    function toTimestamp(value) {
-      let number = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN;
-      if (Number.isNaN(number) && typeof value === 'string') number = Date.parse(value);
-      if (!Number.isFinite(number) || number <= 0) return null;
-      return number < 1e12 ? number * 1000 : number;
-    }
-
-    // Turns a timestamp into the short style DEX Screener uses (5m, 3h, 12d, 2mo, 1y)
-    function formatAge(createdAt) {
-      const minutes = Math.max(0, Math.floor((Date.now() - createdAt) / 60000));
-      if (minutes < 60) return `${minutes}m`;
-      const hours = Math.floor(minutes / 60);
-      if (hours < 24) return `${hours}h`;
-      const days = Math.floor(hours / 24);
-      if (days < 30) return `${days}d`;
-      if (days < 365) return `${Math.floor(days / 30)}mo`;
-      return `${Math.floor(days / 365)}y`;
-    }
-
-    // Copies what DEX Screener shows in one of a row's columns (e.g. "$1.3M"), ignoring its duplicate colored/plain copies
-    function readCell(rowLink, name) {
-      const cell = rowLink.querySelector(`[data-cell="${name}"]`);
-      if (!cell) return null;
-      const leaf = Array.from(cell.querySelectorAll('*')).find((element) => !element.children.length && element.textContent.trim());
-      return (leaf ?? cell).textContent.replace(/\s+/g, '') || null;
-    }
-
-    // Fallback: copies the age text DEX Screener already shows in the row
-    function readAgeFromRow(rowLink) {
-      const shown = readCell(rowLink, 'pairAge');
-      if (shown) return shown;
-      const cell = Array.from(rowLink.querySelectorAll('*')).find(
-        (element) => !element.children.length && /^\d+\s?(s|m|h|d|mo|y)$/i.test(element.textContent.trim())
-      );
-      return cell ? cell.textContent.trim().replace(/\s/g, '') : null;
-    }
-
-    return Array.from(rowLinks, (rowLink) => {
-      const [, chainId, pairPath] = rowLink.getAttribute('href').split('/');
-      const pairAddress = decodeURIComponent(pairPath.split('?')[0]).toLowerCase();
-      const pair =
-        findPairInReact(rowLink, pairAddress) ??
-        initialPairs.find((initialPair) => initialPair.pairAddress.toLowerCase() === pairAddress);
-
-      return {
-        chain: shortChainNames[chainId] ?? chainId,
-        symbol: pair?.baseToken.symbol ?? rowLink.innerText.replace(/\s+/g, ' ').slice(0, 30),
-        address: pair?.baseToken.address ?? null,
-        age: (toTimestamp(pair?.pairCreatedAt) ? formatAge(toTimestamp(pair.pairCreatedAt)) : null) ?? readAgeFromRow(rowLink),
-        mc: readCell(rowLink, 'marketCap'),
-        vol: readCell(rowLink, 'volume'),
-        liq: readCell(rowLink, 'liquidity'),
-      };
-    });
-  }
+  // --- Building the list ---
 
   async function copyText(text, label) {
     await label.ownerDocument.defaultView.navigator.clipboard.writeText(text);
@@ -116,10 +23,76 @@ window.dexTokens = (() => {
     return createElement(doc, 'span', { className, textContent });
   }
 
-  // A token is identified by chain and address; rows without an address can't be pinned or hidden
+  // Tokens are keyed by chain and address; rows without an address have no key
   const getKey = ({ chain, address }) => (address ? `${chain}:${address}` : null);
 
-  function createTokenItem(doc, { symbol, address, chain, age, mc, vol, liq }, index, showChain, { pinned, hidden }) {
+  function createAddressLabel(doc, address) {
+    const addressLabel = createSpan(doc, 'address', '');
+    if (address) {
+      // Sui-style module suffixes are hidden here but still copied
+      const [hash] = address.split('::');
+      addressLabel.append(createSpan(doc, 'address-start', hash.slice(0, -8)), hash.slice(-8));
+    } else {
+      addressLabel.textContent = 'Address not read';
+    }
+    return addressLabel;
+  }
+
+  function createStats(doc, { age, mc, vol, liq }) {
+    const statsLabel = createSpan(doc, 'stats', '');
+    for (const [label, value] of [['age', age], ['mc', mc], ['vol', vol], ['liq', liq]]) {
+      if (!value) continue;
+      const stat = createSpan(doc, 'stat', '');
+      stat.append(createSpan(doc, 'stat-label', `${label} `), value);
+      statsLabel.append(stat);
+    }
+    return statsLabel;
+  }
+
+  const splitKey = (key) => {
+    const separatorIndex = key.indexOf(':');
+    return { chain: key.slice(0, separatorIndex), address: key.slice(separatorIndex + 1) };
+  };
+
+  function createHiddenItem(doc, key, info, onUnhide) {
+    const { chain, address } = splitKey(key);
+    const symbolLabel = createSpan(doc, 'symbol', info?.symbol ?? 'Unknown token');
+    const copyLabel = createSpan(doc, 'copy-label', 'Copy');
+    symbolLabel.append(createSpan(doc, 'chain', chain));
+
+    const titleLine = createSpan(doc, 'hidden-title', '');
+    titleLine.append(symbolLabel, copyLabel);
+
+    const details = createElement(doc, 'button', { className: 'hidden-details', title: 'Copy address' });
+    details.addEventListener('click', () => copyText(address, copyLabel));
+    details.append(titleLine, createAddressLabel(doc, address));
+    if (info?.hiddenAt) {
+      const hiddenDate = new Date(info.hiddenAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+      details.append(createSpan(doc, 'hidden-date', `Hidden ${hiddenDate}`));
+    }
+
+    const unhideButton = createElement(doc, 'button', { className: 'unhide-button', textContent: 'Unhide' });
+    unhideButton.addEventListener('click', onUnhide);
+
+    const item = createElement(doc, 'li', { className: 'hidden-item' });
+    item.append(details, unhideButton);
+    return item;
+  }
+
+  const getTrend = (value) => (Number.parseFloat(value) === 0 ? 'flat' : value.startsWith('-') ? 'down' : 'up');
+
+  function createChangeCard(doc, changes) {
+    const card = createSpan(doc, 'change-card', '');
+    for (const [label, value] of changes) {
+      const change = createSpan(doc, `change ${getTrend(value)}`, '');
+      change.append(createSpan(doc, 'stat-label', `${label} `), value);
+      card.append(change);
+    }
+    return card;
+  }
+
+  function createTokenItem(doc, token, index, showChain, { pinned, hidden }) {
+    const { symbol, address, chain, changes } = token;
     const item = doc.createElement('li');
     const rowButton = doc.createElement('button');
     const copyLabel = createSpan(doc, 'copy-label', hidden ? 'Hidden' : address ? 'Copy' : '');
@@ -133,24 +106,9 @@ window.dexTokens = (() => {
       symbolLabel.append(pinMark);
     }
 
-    const addressLabel = createSpan(doc, 'address', '');
-    if (address) {
-      // Sui-style module suffixes are hidden here but still copied
-      const [hash] = address.split('::');
-      addressLabel.append(createSpan(doc, 'address-start', hash.slice(0, -8)), hash.slice(-8));
-    } else {
-      addressLabel.textContent = 'Address not read';
-    }
+    const addressLabel = createAddressLabel(doc, address);
 
-    // Age, market cap, volume and liquidity as shown on DEX Screener
-    const statsLabel = createSpan(doc, 'stats', '');
-    if (age) statsLabel.append(createSpan(doc, 'stat age', age));
-    for (const [label, value] of [['mc', mc], ['vol', vol], ['liq', liq]]) {
-      if (!value) continue;
-      const stat = createSpan(doc, 'stat', '');
-      stat.append(createSpan(doc, 'stat-label', `${label} `), value);
-      statsLabel.append(stat);
-    }
+    const statsLabel = createStats(doc, token);
 
     rowButton.className = `token-row${pinned ? ' is-pinned' : ''}${hidden ? ' is-hidden' : ''}`;
     rowButton.disabled = !address;
@@ -166,23 +124,28 @@ window.dexTokens = (() => {
     );
 
     item.append(rowButton);
+    if (changes?.length) item.append(createChangeCard(doc, changes));
     return item;
   }
 
-  function getStatus(tokens, activeTokens, pinnedCount) {
+  function getStatus(tokens, activeTokens, uniqueCount) {
     if (!tokens.length) return 'No tokens found. Open a DEX Screener list and try again.';
     if (!activeTokens.length) return 'All rows hidden';
 
     const unreadCount = activeTokens.filter((token) => !token.address).length;
-    const status = unreadCount ? `${activeTokens.length} rows, ${unreadCount} not read` : `${activeTokens.length} rows, all read`;
-    return pinnedCount ? `${status}, ${pinnedCount} pinned` : status;
+    const duplicateCount = activeTokens.length - uniqueCount;
+    const rowCount = duplicateCount
+      ? `${uniqueCount} of ${activeTokens.length} rows`
+      : `${activeTokens.length} ${activeTokens.length === 1 ? 'row' : 'rows'}`;
+    return [rowCount, unreadCount && `${unreadCount} not read`].filter(Boolean).join(' · ');
   }
+
+  // --- Icons ---
 
   const iconPaths = {
     light: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5',
     dark: 'M20 14.5A8.5 8.5 0 0 1 9.500 4a8.500 8.500 0 1 0 10.500 10.500',
     float: 'M14 4h6v6M20 4l-8 8M10 5H5v14h14v-5',
-    refresh: 'M20 11a8 8 0 1 0-2.3 6.3M20 5v6h-6',
     minimize: 'M6 15l6-6 6 6',
     expand: 'M6 9l6 6 6-6',
     pin: 'M15 4.5l-4 4-4 1.5-1.5 1.5 7 7 1.5-1.5 1.5-4 4-4M9 15l-4.5 4.5M14.5 4l5.5 5.5',
@@ -190,6 +153,8 @@ window.dexTokens = (() => {
     hide: 'M10.585 10.587a2 2 0 0 0 2.829 2.828M16.681 16.673A8.717 8.717 0 0 1 12 18c-3.6 0-6.6-2-9-6 1.272-2.12 2.712-3.678 4.32-4.674m2.86-1.146A9.055 9.055 0 0 1 12 6c3.6 0 6.6 2 9 6-.666 1.11-1.379 2.067-2.138 2.87M3 3l18 18',
     pause: 'M6 5h4v14H6zM14 5h4v14h-4z',
     play: 'M7 4v16l13-8z',
+    back: 'M15 6l-6 6 6 6',
+    next: 'M9 6l6 6-6 6',
     filter: 'M4 4h16v2.172a2 2 0 0 1-.586 1.414L15 12v7l-6 2v-8.5L4.52 7.572A2 2 0 0 1 4 6.227z',
   };
 
@@ -203,33 +168,14 @@ window.dexTokens = (() => {
     return svg;
   }
 
-  // Icon-only buttons keep their name as tooltip and accessible label
   function setIcon(button, icon, label) {
     button.replaceChildren(createIcon(button.ownerDocument, icon));
     button.title = button.ariaLabel = label;
   }
 
-  // Theme follows the system until toggled; saved on DEX Screener so both views share it
+  // --- Theme (that follows the system until toggled) ---
   const readTheme = () => localStorage.getItem('dexTokens.theme');
   const saveTheme = (theme) => localStorage.setItem('dexTokens.theme', theme);
-
-  // Pinned and hidden tokens are saved the same way, keyed by chain and address
-  const filterStorageKey = 'dexTokens.filter';
-
-  function readFilter() {
-    try {
-      const { pinned, hidden } = JSON.parse(localStorage.getItem(filterStorageKey)) ?? {};
-      return { pinned: pinned ?? [], hidden: hidden ?? [] };
-    } catch {
-      return { pinned: [], hidden: [] };
-    }
-  }
-
-  const saveFilter = (filter) => localStorage.setItem(filterStorageKey, JSON.stringify(filter));
-
-  // Auto-refresh is on unless the person paused it; the floating window checks every 15 seconds
-  const autoRefreshKey = 'dexTokens.autoRefresh';
-  const autoRefreshInterval = 15000;
 
   function createThemeAction(doc, theme, onChange) {
     const { style } = doc.documentElement;
@@ -248,7 +194,41 @@ window.dexTokens = (() => {
     };
   }
 
-  // One menu per document; opening another closes the previous one
+  // --- Saved pin and hide lists (the floating window syncs a copy through bridge.js) ---
+
+  const bridgeChannel = 'dexTokens';
+  const bridgeTimeout = 3000;
+  let pageFilter = { pinned: [], hidden: [], hiddenInfo: {} };
+
+  const sendToBridge = (message) => window.postMessage({ channel: bridgeChannel, ...message }, window.location.origin);
+  let isFilterLoaded = false;
+  const readFilter = () => pageFilter;
+  const readLoadedFilter = () => (isFilterLoaded ? pageFilter : null);
+
+  function saveFilter(filter) {
+    pageFilter = filter;
+    sendToBridge({ type: 'saveFilter', filter });
+  }
+
+  // Resolves when the saved lists arrive, or after a timeout; listens until the floating window closes
+  function loadFilterFromBridge(floatingWindow) {
+    isFilterLoaded = false;
+    return new Promise((resolve) => {
+      const receiveFilter = (event) => {
+        if (event.source !== window || event.data?.channel !== bridgeChannel || event.data.type !== 'filterChanged') return;
+        pageFilter = { pinned: [], hidden: [], hiddenInfo: {}, ...event.data.filter };
+        isFilterLoaded = true;
+        resolve();
+      };
+      window.addEventListener('message', receiveFilter);
+      floatingWindow.addEventListener('pagehide', () => window.removeEventListener('message', receiveFilter));
+      sendToBridge({ type: 'loadFilter' });
+      setTimeout(resolve, bridgeTimeout);
+    });
+  }
+
+  // --- Context menu (One menu per document) ---
+
   const openMenus = new WeakMap();
 
   function openMenu(doc, event, items) {
@@ -319,8 +299,32 @@ window.dexTokens = (() => {
     buttons[0].focus();
   }
 
+  // --- Market data of pinned tokens ---
+
+  const marketDataLifetime = 5000;
+  const marketData = { tokens: {}, requestedKeys: new Set(), requestedAt: 0, isLoading: false, failed: false };
+  let redrawList;
+
+  async function loadMarketData(keys, fetchMarketData) {
+    const isFresh = Date.now() - marketData.requestedAt < marketDataLifetime && keys.every((key) => marketData.requestedKeys.has(key));
+    if (!keys.length || marketData.isLoading || isFresh) return;
+
+    Object.assign(marketData, { isLoading: true, requestedKeys: new Set(keys) });
+    try {
+      const { tokens, failed } = await fetchMarketData(keys);
+      Object.assign(marketData.tokens, tokens);
+      marketData.failed = failed;
+    } catch {
+      marketData.failed = true;
+    }
+    Object.assign(marketData, { isLoading: false, requestedAt: Date.now() });
+    redrawList();
+  }
+
+  // --- Drawing ---
+
   // Draws the whole list into the popup or the floating window
-  function renderTokens(doc, tokens, { filter, save }, ...windowActions) {
+  function renderTokens(doc, tokens, { filter, readLatestFilter, save, pagination, fetchMarketData }, ...windowActions) {
     const createButton = (textContent, onClick, className = '') => {
       const button = createElement(doc, 'button', { textContent, className });
       button.addEventListener('click', () => onClick(button));
@@ -336,6 +340,8 @@ window.dexTokens = (() => {
 
     const pinned = new Set(filter.pinned);
     const hidden = new Set(filter.hidden);
+    const hiddenInfo = new Map(Object.entries(filter.hiddenInfo ?? {}));
+    const pinnedInfo = new Map(Object.entries(filter.pinnedInfo ?? {}));
     const entries = tokens.map((token, index) => ({ token, index, key: getKey(token) }));
     const tokenKeys = [...new Set(entries.flatMap(({ key }) => key ?? []))];
     const showChain = new Set(tokens.map(({ chain }) => chain)).size > 1;
@@ -345,25 +351,98 @@ window.dexTokens = (() => {
       values.forEach((value) => set.add(value));
     };
 
+    const getFilter = () => ({
+      pinned: [...pinned],
+      hidden: [...hidden],
+      hiddenInfo: Object.fromEntries(hiddenInfo),
+      pinnedInfo: Object.fromEntries(pinnedInfo),
+    });
+    const findToken = (key) => entries.find((entry) => entry.key === key)?.token;
+
+    const replaceMap = (map, values = {}) => {
+      map.clear();
+      Object.entries(values).forEach(([key, value]) => map.set(key, value));
+    };
+
+    function restoreFilter(savedFilter) {
+      replaceSet(pinned, savedFilter.pinned);
+      replaceSet(hidden, savedFilter.hidden);
+      replaceMap(hiddenInfo, savedFilter.hiddenInfo);
+      replaceMap(pinnedInfo, savedFilter.pinnedInfo);
+    }
+
+    // Picks up changes saved elsewhere; false while the saved lists are not loaded
+    function syncFilter() {
+      const latestFilter = readLatestFilter ? readLatestFilter() : getFilter();
+      if (latestFilter) restoreFilter(latestFilter);
+      return Boolean(latestFilter);
+    }
+
+    // Reverses one change without touching later ones
+    function revertChange(before, after) {
+      for (const [keysName, infoName, keys, infoMap] of [['pinned', 'pinnedInfo', pinned, pinnedInfo], ['hidden', 'hiddenInfo', hidden, hiddenInfo]]) {
+        for (const key of after[keysName]) {
+          if (before[keysName].includes(key)) continue;
+          keys.delete(key);
+          infoMap.delete(key);
+        }
+        for (const key of before[keysName]) {
+          if (after[keysName].includes(key)) continue;
+          keys.add(key);
+          if (before[infoName][key]) infoMap.set(key, before[infoName][key]);
+        }
+      }
+    }
+
+    // Adds details for newly saved keys and drops them for removed ones
+    function trackChanges(previousKeys, keys, infoMap, dateField) {
+      const previousSet = new Set(previousKeys);
+      for (const key of previousSet) {
+        if (!keys.has(key)) infoMap.delete(key);
+      }
+      for (const key of keys) {
+        if (!previousSet.has(key)) infoMap.set(key, { symbol: findToken(key)?.symbol ?? null, [dateField]: Date.now() });
+      }
+    }
+
+    function nameHiddenTokens() {
+      let named = false;
+      for (const key of hidden) {
+        const info = hiddenInfo.get(key);
+        const symbol = findToken(key)?.symbol;
+        if (info?.symbol || !symbol) continue;
+        hiddenInfo.set(key, { hiddenAt: null, ...info, symbol });
+        named = true;
+      }
+      if (named) save(getFilter());
+    }
+
     // Applies a pin or hide change, saves it, and offers a way back
     function change(update, message) {
-      const before = { pinned: [...pinned], hidden: [...hidden] };
+      if (!syncFilter()) {
+        draw({ message: 'Saved lists not loaded' });
+        return;
+      }
+      const before = getFilter();
       update();
-      save({ pinned: [...pinned], hidden: [...hidden] });
+      trackChanges(before.hidden, hidden, hiddenInfo, 'hiddenAt');
+      trackChanges(before.pinned, pinned, pinnedInfo, 'pinnedAt');
+      const after = getFilter();
+      save(after);
       draw({
         message,
         undo: () => {
-          replaceSet(pinned, before.pinned);
-          replaceSet(hidden, before.hidden);
-          save(before);
+          syncFilter();
+          revertChange(before, after);
+          save(getFilter());
           draw();
         },
       });
     }
 
-    // Clears every hidden token, including ones that aren't on this page right now
+    // Includes hidden tokens that aren't on this page
     const unhideAll = () => {
-      const count = tokenKeys.filter((key) => hidden.has(key)).length;
+      const count = hidden.size;
       change(() => hidden.clear(), `Unhid ${count} rows`);
     };
 
@@ -379,7 +458,7 @@ window.dexTokens = (() => {
       const items = [
         {
           icon: 'pin',
-          label: isPinned ? 'Unpin' : 'Pin in place',
+          label: isPinned ? 'Unpin' : 'Pin to top',
           run: () => change(() => (isPinned ? pinned.delete(key) : pinned.add(key)), `${isPinned ? 'Unpinned' : 'Pinned'} ${symbol}`),
         },
         {
@@ -397,7 +476,7 @@ window.dexTokens = (() => {
         items.push('separator', {
           icon: 'filter',
           label: 'Hide all unpinned',
-          run: () => change(() => unpinnedKeys.forEach((tokenKey) => hidden.add(tokenKey)), `Hid ${unpinnedKeys.length} unpinned`),
+          run: () => change(() => unpinnedKeys.forEach((tokenKey) => pinned.has(tokenKey) || hidden.add(tokenKey)), `Hid ${unpinnedKeys.length} unpinned`),
         });
       }
       return items;
@@ -406,34 +485,162 @@ window.dexTokens = (() => {
     function createToast({ message, undo }) {
       const toast = createElement(doc, 'div', { className: 'toast' });
       toast.setAttribute('role', 'status');
-      toast.append(createSpan(doc, '', message), createButton('Undo', undo));
+      toast.append(createSpan(doc, '', message), ...(undo ? [createButton('Undo', undo)] : []));
       setTimeout(() => toast.remove(), 5000);
       return toast;
     }
 
+    let isChangingPage = false;
+
+    async function changePage(direction) {
+      isChangingPage = true;
+      draw();
+      const problem = await pagination.go(direction);
+      isChangingPage = false;
+      if (problem) draw({ message: problem });
+    }
+
+    function createPager() {
+      const pager = createElement(doc, 'footer', { className: 'pager' });
+      const previousButton = createIconButton({ icon: 'back', label: 'Previous page', run: () => changePage(-1) });
+      const nextButton = createIconButton({ icon: 'next', label: 'Next page', run: () => changePage(1) });
+      previousButton.disabled = isChangingPage || !pagination.hasPrevious;
+      nextButton.disabled = isChangingPage || !pagination.hasNext;
+      pager.append(previousButton, createSpan(doc, 'page-label', isChangingPage ? 'Loading…' : `Page ${pagination.page}`), nextButton);
+      return pager;
+    }
+
+    function openView(view) {
+      doc.body.dataset.view = view;
+      draw();
+    }
+
+    function closeView() {
+      delete doc.body.dataset.view;
+      draw();
+    }
+
+    function showHiddenInList() {
+      doc.body.dataset.showHidden = true;
+      closeView();
+    }
+
+    function createViewHeader(title, actionButtons) {
+      const header = doc.createElement('header');
+      const titleRow = createElement(doc, 'div', { className: 'title-row' });
+      titleRow.append(
+        createIconButton({ icon: 'back', label: 'Back to list', run: closeView }),
+        createElement(doc, 'p', { id: 'status', textContent: title }),
+        ...windowActions.map(createIconButton)
+      );
+      header.append(titleRow);
+
+      if (actionButtons.length) {
+        const actions = createElement(doc, 'div', { className: 'actions' });
+        actions.append(...actionButtons);
+        header.append(actions);
+      }
+      return header;
+    }
+
+    function createViewList(items, emptyText) {
+      const list = createElement(doc, 'ol', { id: 'token-list' });
+      list.append(...(items.length ? items : [createElement(doc, 'li', { className: 'empty', textContent: emptyText })]));
+      return list;
+    }
+
+    const sortNewestFirst = (keys, infoMap, dateField) =>
+      [...keys].sort((first, second) => (infoMap.get(second)?.[dateField] ?? 0) - (infoMap.get(first)?.[dateField] ?? 0));
+
+    function createHiddenView() {
+      const actionButtons = hidden.size ? [createButton('Show in list', showHiddenInList, 'secondary'), createButton('Unhide all', unhideAll)] : [];
+      const items = sortNewestFirst(hidden, hiddenInfo, 'hiddenAt').map((key) =>
+        createHiddenItem(doc, key, hiddenInfo.get(key), () => change(() => hidden.delete(key), `Unhid ${hiddenInfo.get(key)?.symbol ?? 'token'}`))
+      );
+      return [createViewHeader(`${hidden.size} hidden`, actionButtons), createViewList(items, 'No hidden tokens')];
+    }
+
+    // Main list row with the pinned date and Unpin
+    function createPinnedItem(key, index) {
+      const { symbol, pinnedAt } = pinnedInfo.get(key);
+      const liveToken = marketData.tokens[key] ?? findToken(key);
+      const token = { ...liveToken, ...splitKey(key), symbol };
+      const item = createTokenItem(doc, token, index, true, { pinned: false, hidden: false });
+      item.className = 'pinned-item';
+
+      const shownDate = new Date(pinnedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+      item.querySelector('.symbol').append(createSpan(doc, 'pinned-date', shownDate));
+
+      if (!liveToken) {
+        const note = marketData.requestedKeys.has(key) && !marketData.isLoading ? 'No market data' : 'Loading market data…';
+        item.querySelector('.address').before(createSpan(doc, 'row-note', note));
+      }
+
+      item.append(createButton('Unpin', () => change(() => pinned.delete(key), `Unpinned ${symbol}`), 'unpin-button'));
+      return item;
+    }
+
+    function createPinnedView() {
+      const keys = sortNewestFirst(pinned, pinnedInfo, 'pinnedAt');
+      const pinnedTokens = keys.map((key) => ({ ...splitKey(key), symbol: pinnedInfo.get(key).symbol }));
+      const showPinnedChain = new Set(pinnedTokens.map(({ chain }) => chain)).size > 1;
+      const actionButtons = keys.length
+        ? [
+            copyButton('Copy addresses', () => pinnedTokens.map(({ address }) => address), 'secondary'),
+            copyButton('Copy with tickers', () =>
+              pinnedTokens.map(({ symbol, address, chain }, index) =>
+                `${index + 1}. ${symbol}${showPinnedChain ? ` (${chain})` : ''} - ${address}`
+              )
+            ),
+          ]
+        : [];
+
+      const items = keys.map(createPinnedItem);
+      loadMarketData(keys, fetchMarketData);
+      const title = `${keys.length} pinned${marketData.failed ? ' · data not loaded' : ''}`;
+      return [createViewHeader(title, actionButtons), createViewList(items, 'No pinned tokens')];
+    }
+
     function draw(toast) {
-      const hiddenCount = tokenKeys.filter((key) => hidden.has(key)).length;
-      if (!hiddenCount) delete doc.body.dataset.showHidden;
+      nameHiddenTokens();
+      const createView = { hidden: createHiddenView, pinned: createPinnedView }[doc.body.dataset.view];
+      if (createView) {
+        openMenus.get(doc)?.();
+        doc.body.replaceChildren(...createView());
+        if (toast) doc.body.append(createToast(toast));
+        return;
+      }
+
+      if (!hidden.size) delete doc.body.dataset.showHidden;
       const showHidden = doc.body.dataset.showHidden === 'true';
 
       // Hidden rows leave the list and the copy buttons, but every row keeps its original rank
-      const shownEntries = entries.filter(({ key }) => showHidden || !hidden.has(key));
-      const activeTokens = entries.filter(({ key }) => !hidden.has(key)).map(({ token }) => token);
+      // Pinned tokens come first, then the site's order; sort is stable
+      const orderedEntries = [...entries].sort((first, second) => pinned.has(second.key) - pinned.has(first.key));
+      const shownEntries = orderedEntries.filter(({ key }) => showHidden || !hidden.has(key));
+      const activeTokens = orderedEntries.filter(({ key }) => !hidden.has(key)).map(({ token }) => token);
       const uniqueTokens = [...new Map(activeTokens.map((token, index) => [getKey(token) ?? index, token])).values()];
-      const pinnedCount = tokenKeys.filter((key) => pinned.has(key)).length;
+
+      const hasPager = pagination && (pagination.page > 1 || pagination.hasPrevious || pagination.hasNext);
+      const status = getStatus(tokens, activeTokens, uniqueTokens.length);
 
       const header = doc.createElement('header');
       const titleRow = createElement(doc, 'div', { className: 'title-row' });
-      titleRow.append(createElement(doc, 'p', { id: 'status', textContent: getStatus(tokens, activeTokens, pinnedCount) }));
+      const repeatCount = activeTokens.length - uniqueTokens.length;
+      const statusTip = repeatCount ? `${status} · ${repeatCount} repeated ${repeatCount === 1 ? 'row' : 'rows'} removed (same token on another pool)` : status;
+      titleRow.append(createElement(doc, 'p', { id: 'status', textContent: status, title: statusTip }));
 
-      if (hiddenCount) {
-        const chip = createButton('', () => {
-          doc.body.dataset.showHidden = !showHidden;
-          draw();
-        }, `hidden-chip${showHidden ? ' active' : ''}`);
-        chip.append(createIcon(doc, showHidden ? 'show' : 'hide'), `${hiddenCount} hidden`);
-        chip.title = showHidden ? 'Stop showing hidden rows' : 'Show hidden rows';
-        chip.setAttribute('aria-pressed', showHidden);
+      if (pinned.size) {
+        const chip = createButton('', () => openView('pinned'), 'header-chip');
+        chip.append(createIcon(doc, 'pin'), `${pinned.size} pinned`);
+        chip.title = 'View pinned tokens';
+        titleRow.append(chip);
+      }
+
+      if (hidden.size) {
+        const chip = createButton('', () => openView('hidden'), `header-chip${showHidden ? ' active' : ''}`);
+        chip.append(createIcon(doc, showHidden ? 'show' : 'hide'), `${hidden.size} hidden`);
+        chip.title = 'Review hidden tokens';
         titleRow.append(chip);
       }
 
@@ -443,7 +650,7 @@ window.dexTokens = (() => {
       if (activeTokens.length) {
         const actions = createElement(doc, 'div', { className: 'actions' });
         actions.append(
-          copyButton('Copy addresses', () => [...new Set(activeTokens.flatMap(({ address }) => address ?? []))], 'secondary'),
+          copyButton('Copy addresses', () => uniqueTokens.flatMap(({ address }) => address ?? []), 'secondary'),
           copyButton('Copy with tickers', () =>
             uniqueTokens.map(({ symbol, address, chain }, index) =>
               `${index + 1}. ${symbol}${showChain ? ` (${chain})` : ''} - ${address ?? 'not read'}`
@@ -455,13 +662,16 @@ window.dexTokens = (() => {
 
       if (showHidden) {
         const bar = createElement(doc, 'div', { className: 'hidden-bar' });
-        bar.append(createSpan(doc, '', 'Hidden rows are dimmed'), createButton('Unhide all', unhideAll));
+        bar.append(createSpan(doc, '', 'Hidden rows are dimmed'), createButton('Stop showing', () => {
+          delete doc.body.dataset.showHidden;
+          draw();
+        }));
         header.append(bar);
       }
 
       const list = createElement(doc, 'ol', { id: 'token-list' });
       list.append(...shownEntries.map(({ token, index, key }) => {
-        const item = createTokenItem(doc, token, index, showChain, { pinned: pinned.has(key), hidden: hidden.has(key) });
+        const item = createTokenItem(doc, token, index + (pagination?.rankOffset ?? 0), showChain, { pinned: pinned.has(key), hidden: hidden.has(key) });
         if (key) {
           item.addEventListener('contextmenu', (event) => {
             event.preventDefault();
@@ -472,24 +682,36 @@ window.dexTokens = (() => {
       }));
 
       openMenus.get(doc)?.();
-      doc.body.replaceChildren(header, list);
+      doc.body.replaceChildren(header, list, ...(hasPager ? [createPager()] : []));
       if (toast) doc.body.append(createToast(toast));
     }
 
+    // Keeps an open Undo bar when market data arrives
+    redrawList = () => {
+      const toast = doc.querySelector('.toast');
+      draw();
+      if (toast) doc.body.append(toast);
+    };
     draw();
   }
 
-  // Opens the always-on-top window from the DEX Screener page
+  // --- Floating window (needs reader.js loaded in the page first) ---
+
+  // Auto-refresh is on unless paused it and floating window checks every 10 seconds
+  const autoRefreshKey = 'dexTokens.autoRefresh';
+  const autoRefreshInterval = 10000;
+
   async function openFloatingList(css) {
+    const { readScreenerTokens, readPageInfo, goToPage, readMarketData } = window.dexReader;
     const pipWindow = await documentPictureInPicture.requestWindow({ width: 390, height: 560 });
     const styles = new pipWindow.CSSStyleSheet();
     styles.replaceSync(css);
     pipWindow.document.adoptedStyleSheets = [styles];
+    await loadFilterFromBridge(pipWindow);
 
     const { document: pipDocument } = pipWindow;
     let expandedHeight;
 
-    // Collapses to the header, then restores the previous height
     const toggleMinimize = (button) => {
       const minimized = pipDocument.body.classList.toggle('minimized');
       if (minimized) expandedHeight = pipWindow.outerHeight;
@@ -504,19 +726,29 @@ window.dexTokens = (() => {
     let autoRefresh = localStorage.getItem(autoRefreshKey) !== 'off';
     let lastSignature;
 
-    // Redraws from the page; automatic runs skip when nothing changed or when a menu or Undo bar is open
+    const goToFloatingPage = async (direction) => {
+      const problem = await goToPage(direction);
+      if (!problem) {
+        refresh();
+        pipWindow.scrollTo(0, 0);
+      }
+      return problem;
+    };
+
+    // Redraws from the page; automatic runs skip when minimized, unchanged, or a menu, Undo bar or hovered row is open
     const refresh = (auto = false) => {
       const tokens = readScreenerTokens();
-      const signature = JSON.stringify(tokens);
+      const signature = JSON.stringify([tokens, readFilter()]);
       const minimized = pipDocument.body.classList.contains('minimized');
-      if (auto && (minimized || signature === lastSignature || pipDocument.querySelector('.menu, .toast'))) return;
+      const isUnchanged = signature === lastSignature && pipDocument.body.dataset.view !== 'pinned';
+      if (auto && (minimized || isUnchanged || pipDocument.querySelector('.menu, .toast, li:hover'))) return;
       lastSignature = signature;
 
       const scrollY = pipWindow.scrollY;
       renderTokens(
         pipDocument,
         tokens,
-        { filter: readFilter(), save: saveFilter },
+        { filter: readFilter(), readLatestFilter: readLoadedFilter, save: saveFilter, pagination: { ...readPageInfo(), go: goToFloatingPage }, fetchMarketData: readMarketData },
         createThemeAction(pipDocument, readTheme(), saveTheme),
         {
           icon: autoRefresh ? 'pause' : 'play',
@@ -533,7 +765,7 @@ window.dexTokens = (() => {
       pipWindow.scrollTo(0, scrollY);
     };
 
-    // The window's own timer keeps running at full speed even when the DEX Screener tab is in the background
+    // The window's own timer, because background tabs throttle theirs
     pipWindow.setInterval(() => {
       try {
         if (autoRefresh) refresh(true);
@@ -544,7 +776,7 @@ window.dexTokens = (() => {
     refresh();
   }
 
-  // Falls back to an on-page button when Chrome wants a click on the page itself
+  // Chrome may want a click on the page itself, so fall back to an on-page button
   async function floatList(css) {
     try {
       await openFloatingList(css);
@@ -563,5 +795,5 @@ window.dexTokens = (() => {
     }
   }
 
-  return { readScreenerTokens, readTheme, saveTheme, readFilter, saveFilter, createThemeAction, renderTokens, floatList };
+  return { readTheme, saveTheme, createThemeAction, renderTokens, floatList };
 })();
