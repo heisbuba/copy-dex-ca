@@ -1,0 +1,95 @@
+name: Check Extension
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  syntax:
+    name: Syntax & Structure Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Check JavaScript syntax
+        run: |
+          set -e
+          for file in bridge.js popup.js reader.js tokens.js; do
+            echo "Checking $file"
+            node --check "$file"
+          done
+          echo "All JS files passed syntax check."
+
+      - name: Validate manifest.json
+        run: |
+          node -e "
+            const fs = require('fs');
+            const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+
+            const required = ['manifest_version', 'name', 'version', 'action'];
+            for (const key of required) {
+              if (!manifest[key]) {
+                console.error('Missing manifest key:', key);
+                process.exit(1);
+              }
+            }
+
+            if (manifest.manifest_version !== 3) {
+              console.error('Expected manifest_version 3');
+              process.exit(1);
+            }
+
+            if (!manifest.action.default_popup) {
+              console.error('Missing action.default_popup');
+              process.exit(1);
+            }
+
+            console.log('manifest.json is valid:', manifest.name, manifest.version);
+          "
+
+      - name: Check required files exist
+        run: |
+          set -e
+          for file in manifest.json popup.html popup.css popup.js reader.js tokens.js bridge.js; do
+            if [ ! -f "$file" ]; then
+              echo "Missing required file: $file"
+              exit 1
+            fi
+          done
+          echo "All required files are present."
+
+      - name: Check icons referenced by manifest exist
+        run: |
+          set -e
+          node -e "
+            const fs = require('fs');
+            const manifest = JSON.parse(fs.readFileSync('manifest.json', 'utf8'));
+            const icons = new Set([
+              ...Object.values(manifest.icons ?? {}),
+              ...Object.values(manifest.action?.default_icon ?? {}),
+            ]);
+            for (const icon of icons) {
+              if (!fs.existsSync(icon)) {
+                console.error('Missing icon file:', icon);
+                process.exit(1);
+              }
+            }
+            console.log('All referenced icons exist.');
+          "
+
+      - name: Check README image and license links
+        run: |
+          set -e
+          test -f assets/interface.jpg || (echo "Missing assets/interface.jpg" && exit 1)
+          test -f LICENSE || (echo "Missing LICENSE" && exit 1)
+          echo "README assets and LICENSE present."
