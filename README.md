@@ -25,9 +25,7 @@ The extension is currently distributed as source code. You can install it manual
 4. Turn on **Developer mode**.
 5. Click **Load unpacked**.
 6. Select the extracted `Copy DEX CA` folder.
-
-That's it. Open a DEX Screener token list and click the extension icon to get started.
-
+7. 
 ## How to Use
 
 1. Open any supported token list on [DEX Screener](https://dexscreener.com/).
